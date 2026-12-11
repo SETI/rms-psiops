@@ -50,7 +50,9 @@ General properties:
 
 - Windowed filters (`maximum_filter`, `mean_filter`, `median_filter`, `minimum_filter`,
   `stdev_filter`, and `variance_filter`) can need memory proportional to the image size
-  times the footprint size. They process large inputs in blocks to keep their peak memory
+  times the footprint size, except that `mean_filter`, `stdev_filter`, and
+  `variance_filter` need memory proportional to the image size alone when the footprint
+  is rectangular. They process large inputs in blocks to keep their peak memory
   within a limit, by default half of the available system memory. Use
   `set_memory_limit()`, the `memory_limit()` context manager, or the `max_bytes`
   argument to control it; a MemoryError is raised if the limit cannot be met.

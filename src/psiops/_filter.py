@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 import psutil
+import scipy.ndimage
 
 from psiops._utils import _check_tuple
 
@@ -174,6 +175,12 @@ class _FilterCost(NamedTuple):
     outputs and the per-pixel work done before and after filtering; the third covers the
     zero-padded copies made by `_image_to_4d`.
 
+    When the image is processed in blocks, the fraction `persist` of the second term,
+    computed over the whole image, stays allocated throughout: the full outputs and the
+    inputs prepared before filtering. The rest is temporary to each block. The default of
+    1 suits the windowed operations, whose per-pixel cost is dominated by such arrays; the
+    box-sum operations have larger per-pixel temporaries and a smaller fraction.
+
     The coefficients of each operation are fitted as an upper bound on peak memory
     measured with `tracemalloc` over a range of dtypes, footprints, and mask/weight
     options; tests/test_filter_memory.py verifies that the bound holds.
@@ -186,6 +193,7 @@ class _FilterCost(NamedTuple):
     pix_item: float
     pix_aux: float
     pix_const: float
+    persist: float = 1.
 
 
 # Safety factor applied to every estimate, to cover cases not sampled in calibration.
@@ -206,6 +214,7 @@ class _CostModel:
         self.window = npix * (cost.win_item * itemsize + cost.win_aux * auxsize
                               + cost.win_const + cost.win_int * is_int)
         self.pixel = cost.pix_item * itemsize + cost.pix_aux * auxsize + cost.pix_const
+        self.persist = cost.persist
         self.pad = itemsize + max(auxsize, 1)
         self.halo = (footprint.shape[0] - 1, footprint.shape[1] - 1)
 
@@ -235,7 +244,7 @@ class _CostModel:
             The estimated bytes.
         """
 
-        return math.ceil(_COST_MARGIN * size * self.pixel)
+        return math.ceil(_COST_MARGIN * size * self.persist * self.pixel)
 
 ##########################################################################################
 # Filter support
@@ -245,6 +254,7 @@ class _CostModel:
 _LAYERS_USED = 0
 _TILES_USED = 0
 _ESTIMATED_BYTES = 0
+_BOX_USED = False
 
 
 def _apply_op_as_filter_info() -> tuple[int, int]:
@@ -259,6 +269,12 @@ def _apply_op_as_filter_estimate() -> int:
     """For unit testing: the peak bytes estimated by the last _apply_op_as_filter()."""
 
     return _ESTIMATED_BYTES
+
+
+def _apply_op_as_filter_used_box() -> bool:
+    """For unit testing: True if the last _apply_op_as_filter() used the box-sum path."""
+
+    return _BOX_USED
 
 
 class _Plan(NamedTuple):
@@ -379,6 +395,8 @@ def _reshape_3d(array: np.ndarray, shape: tuple[int, ...]) -> tuple[np.ndarray, 
 def _apply_op_as_filter(op: Callable[..., Any], image: np.ndarray, footprint: Any, *,
                         mask: np.ndarray | None, weights: np.ndarray | None, info: Any,
                         cost: _FilterCost, max_bytes: int | None = None,
+                        box_op: Callable[..., Any] | None = None,
+                        box_cost: _FilterCost | None = None,
                         **kwargs: Any) -> tuple[np.ndarray, np.ndarray | None,
                                                 np.ndarray | None]:
     """Apply this operation as a filter on the image over the specified footprint.
@@ -396,7 +414,14 @@ def _apply_op_as_filter(op: Callable[..., Any], image: np.ndarray, footprint: An
         cost: The memory cost model of `op`.
         max_bytes: The memory limit for this call; None to use the limit set by
             `memory_limit` or `set_memory_limit`.
-        **kwargs: Any other inputs to be passed to `op`.
+        box_op: Optional equivalent of `op` for a rectangular footprint, computed from
+            box sums (see `_box_sum`) in memory proportional to the image size rather
+            than to the image size times the footprint size. It is called as
+            `box_op(image, fshape, mask=mask, weights=weights, info=info, **kwargs)`,
+            where `fshape` is the footprint shape, and must return the same tuple as
+            `op`. It is used if the footprint is rectangular and shortcuts are enabled.
+        box_cost: The memory cost model of `box_op`; required if `box_op` is given.
+        **kwargs: Any other inputs to be passed to `op` or `box_op`.
 
     Returns:
         A tuple (`filtered_image`, `mask`, `weights`), where:
@@ -411,7 +436,7 @@ def _apply_op_as_filter(op: Callable[..., Any], image: np.ndarray, footprint: An
             on_exceed policy is "raise".
     """
 
-    global _LAYERS_USED, _TILES_USED, _ESTIMATED_BYTES
+    global _LAYERS_USED, _TILES_USED, _ESTIMATED_BYTES, _BOX_USED
 
     # Interpret the footprint
     if isinstance(footprint, (tuple, list, np.ndarray)):
@@ -436,12 +461,32 @@ def _apply_op_as_filter(op: Callable[..., Any], image: np.ndarray, footprint: An
         settings = _check_settings(max_bytes, settings.on_exceed)
     limit = (_default_memory_limit() if settings.nbytes is None else settings.nbytes)
 
-    # The filtering operation will employ a "sliding window array"; see
+    # With a rectangular footprint, a box-sum implementation avoids the 4-D window array
+    _BOX_USED = box_op is not None and _use_shortcuts() and bool(np.all(footprint))
+    if _BOX_USED:
+        assert box_op is not None
+        assert box_cost is not None
+        (fshape, box_func) = (footprint.shape, box_op)
+        cost = box_cost
+
+        def run(image: np.ndarray, mask: np.ndarray | None,
+                weights: np.ndarray | None) -> Any:
+            return box_func(image, fshape, mask=mask, weights=weights, info=info,
+                            **kwargs)
+
+    # Otherwise, the filtering operation will employ a "sliding window array"; see
     #   https://numpy.org/doc/stable/reference/generated/
     #       numpy.lib.stride_tricks.sliding_window_view.html
     # However, the operation then expands this array to its full 4-D size, possibly
-    # occupying massive amounts of memory if the image and the footprint are large. If
-    # this would exceed the limit, we break the process down into smaller blocks.
+    # occupying massive amounts of memory if the image and the footprint are large.
+    else:
+        def run(image: np.ndarray, mask: np.ndarray | None,
+                weights: np.ndarray | None) -> Any:
+            return _apply_op(op, image, footprint, mask=mask, weights=weights,
+                             info=info, **kwargs)
+
+    # If the estimated memory would exceed the limit, we break the process down into
+    # smaller blocks.
     model = _CostModel(cost, image, footprint, weights)
     old_shape = image.shape
     shape = old_shape[-2:]
@@ -452,15 +497,14 @@ def _apply_op_as_filter(op: Callable[..., Any], image: np.ndarray, footprint: An
         _LAYERS_USED = 1
         _TILES_USED = 1
         _ESTIMATED_BYTES = estimate
-        return _apply_op(op, image, footprint, mask=mask, weights=weights, info=info,
-                         **kwargs)
+        return run(image, mask, weights)
 
     # Collapse the leading axes to one, tracking any copies this makes
     (image, overhead) = _reshape_3d(image, old_shape)
     if weights is not None:
         (weights, nbytes) = _reshape_3d(weights, old_shape)
         overhead += nbytes
-        mask = None                     # _apply_op ignores the mask when given weights
+        mask = None                     # ops ignore the mask when given weights
     elif mask is not None:
         (mask, nbytes) = _reshape_3d(mask, old_shape)
         overhead += nbytes
@@ -496,11 +540,9 @@ def _apply_op_as_filter(op: Callable[..., Any], image: np.ndarray, footprint: An
 
                 block = (slice(l0, l1), slice(i0, i1), slice(j0, j1))
                 (temp_image, temp_mask,
-                 temp_weights) = _apply_op(
-                    op, image[block], footprint,
-                    mask=None if mask is None else mask[block],
-                    weights=None if weights is None else weights[block],
-                    info=info, **kwargs)
+                 temp_weights) = run(image[block],
+                                     None if mask is None else mask[block],
+                                     None if weights is None else weights[block])
 
                 inner = (slice(None), slice(r0 - i0, r1 - i0), slice(c0 - j0, c1 - j0))
                 out = (slice(l0, l1), slice(r0, r1), slice(c0, c1))
@@ -522,6 +564,45 @@ def _apply_op_as_filter(op: Callable[..., Any], image: np.ndarray, footprint: An
     new_mask = None if new_mask is None else new_mask.reshape(old_shape)
     new_weights = None if new_weights is None else new_weights.reshape(old_shape)
     return (filtered, new_mask, new_weights)
+
+
+def _box_sum(array: np.ndarray, fshape: tuple[int, int]) -> np.ndarray:
+    """Sum of an array over a rectangular window centered on each pixel.
+
+    The window is aligned exactly as in `_image_to_4d`, and values outside the array are
+    treated as zero. The sum is computed as two 1-D correlations, each a direct sum over
+    the window rather than a running sum, so it does not accumulate rounding errors.
+
+    Parameters:
+        array: A floating-point array in which the last two axes are spatial.
+        fshape: The shape of the window.
+
+    Returns:
+        The summed array, with the same shape and dtype as `array`. It is always a new
+        array, never `array` itself.
+    """
+
+    result = array
+    for (axis, size) in ((-2, fshape[0]), (-1, fshape[1])):
+        if size > 1:
+            result = scipy.ndimage.correlate1d(result, np.ones(size), axis=axis,
+                                               mode='constant', cval=0.)
+    return array.copy() if result is array else result
+
+
+def _box_weights(image: np.ndarray, mask: np.ndarray | None,
+                 weights: np.ndarray | None) -> np.ndarray:
+    """The float64 weight of each pixel, broadcast to the shape of the image.
+
+    The weights are `weights` if given; otherwise, 0 where `mask` is True and 1 elsewhere.
+    As in the windowed path, `mask` is ignored when `weights` is given.
+    """
+
+    if weights is not None:
+        return np.broadcast_to(weights, image.shape).astype(np.float64)
+    if mask is not None:
+        return np.logical_not(np.broadcast_to(mask, image.shape)).astype(np.float64)
+    return np.ones(image.shape)
 
 
 def _apply_op(op, image, footprint, mask, weights, info, **kwargs):

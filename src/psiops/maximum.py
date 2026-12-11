@@ -11,7 +11,7 @@ from psiops._validation import _check_image, _check_return
 
 # Memory cost model of maximum_filter(); see `_FilterCost`. The coefficients are fitted
 # to measured peak memory by scripts/calibrate_filter_costs.py.
-_MAXIMUM_FILTER_COST = _FilterCost(2, 1, 2.01, 26.98, 1.01, 0, 16.6)
+_MAXIMUM_FILTER_COST = _FilterCost(2, 1, 2.01, 26.98, 1.01, 0, 16.67)
 
 
 def maximum(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,

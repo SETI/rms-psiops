@@ -200,6 +200,13 @@ its peak memory and, if that exceeds the memory limit, processes the image in gr
 layers, bands of rows, or rectangular tiles small enough to fit. The result is the same
 either way.
 
+:func:`~psiops.mean_filter`, :func:`~psiops.variance_filter`, and
+:func:`~psiops.stdev_filter` avoid this cost altogether when the footprint is a rectangle
+(given as an integer, a tuple, or an array of all ``True``): they compute the result from
+sums over boxes, using memory proportional to the image size alone, typically 40 to 70
+bytes per pixel. For variances, the sums are taken after subtracting the weighted mean of
+each image, which preserves precision even when the pixel values share a large offset.
+
 By default, the limit is half of the system memory available at the time of the call. You
 can change it in three ways, listed from narrowest to broadest:
 

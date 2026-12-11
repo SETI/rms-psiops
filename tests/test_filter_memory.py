@@ -123,21 +123,21 @@ def test_max_bytes_overrides_context() -> None:
     image = rng.random((60, 60))
     mask = rng.random((60, 60)) < 0.1
 
-    psiops.mean_filter(image, 7, mask=mask, max_bytes=UNLIMITED)
+    psiops.median_filter(image, 7, mask=mask, max_bytes=UNLIMITED)
     full = _apply_op_as_filter_estimate()
 
     # The context limit forces tiling...
     with psiops.memory_limit(full // 4):
-        psiops.mean_filter(image, 7, mask=mask)
+        psiops.median_filter(image, 7, mask=mask)
         assert _apply_op_as_filter_info()[1] > 1
 
         # ...unless the call says otherwise
-        psiops.mean_filter(image, 7, mask=mask, max_bytes=UNLIMITED)
+        psiops.median_filter(image, 7, mask=mask, max_bytes=UNLIMITED)
         assert _apply_op_as_filter_info() == (1, 1)
 
     # The process-wide setting applies outside any context
     psiops.set_memory_limit(full // 4)
-    psiops.mean_filter(image, 7, mask=mask)
+    psiops.median_filter(image, 7, mask=mask)
     assert _apply_op_as_filter_info()[1] > 1
 
 ##########################################################################################
@@ -191,18 +191,19 @@ def test_peak_within_limit(func: Callable[..., Any], aux: str, dtype: str) -> No
 def test_row_bands_not_limited_to_footprint_height() -> None:
 
     # The previous implementation always used bands as tall as the footprint once a single
-    # layer did not fit; bands are now as tall as the limit allows.
+    # layer did not fit; bands are now as tall as the limit allows. (A median filter is
+    # used because a mean filter with a rectangular footprint uses box sums instead.)
     rng = np.random.default_rng(3)
     image = rng.random((200, 200))
     mask = rng.random((200, 200)) < 0.1
 
-    psiops.mean_filter(image, 3, mask=mask, max_bytes=UNLIMITED)
+    psiops.median_filter(image, 3, mask=mask, max_bytes=UNLIMITED)
     full = _apply_op_as_filter_estimate()
 
-    psiops.mean_filter(image, 3, mask=mask, max_bytes=full // 4)
+    psiops.median_filter(image, 3, mask=mask, max_bytes=full // 4)
     (layers, tiles) = _apply_op_as_filter_info()
     assert layers == 1
-    assert 4 < tiles < 10               # far fewer than 200/3
+    assert 4 < tiles <= 20              # far fewer than 200/3
 
 
 def test_reshape_copy_is_counted() -> None:
@@ -213,11 +214,11 @@ def test_reshape_copy_is_counted() -> None:
     image = rng.random((3, 2, 40, 40))
     weights = rng.random((3, 1, 40, 40))
 
-    psiops.mean_filter(image, 5, weights=weights, max_bytes=UNLIMITED)
+    psiops.median_filter(image, 5, weights=weights, max_bytes=UNLIMITED)
     full = _apply_op_as_filter_estimate()
-    reference = psiops.mean_filter(image, 5, weights=weights, returns='i')
+    reference = psiops.median_filter(image, 5, weights=weights, returns='i')
 
-    result = psiops.mean_filter(image, 5, weights=weights, returns='i',
+    result = psiops.median_filter(image, 5, weights=weights, returns='i',
                                 max_bytes=full // 2)
     copy_bytes = 3 * 2 * 40 * 40 * weights.itemsize
     assert _apply_op_as_filter_estimate() >= copy_bytes

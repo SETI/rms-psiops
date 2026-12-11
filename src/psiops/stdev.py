@@ -9,7 +9,11 @@ from psiops.variance import _variance_filter, variance
 
 # Memory cost model of stdev_filter(); see `_FilterCost`. The coefficients are fitted
 # to measured peak memory by scripts/calibrate_filter_costs.py.
-_STDEV_FILTER_COST = _FilterCost(2, 0.68, 10.5, 0, 2.77, 0, 41.23)
+_STDEV_FILTER_COST = _FilterCost(2, 0.69, 10.4, 0, 2.77, 0, 41.4)
+
+# Memory cost model of stdev_filter() with a rectangular footprint, which uses box
+# sums; also fitted by scripts/calibrate_filter_costs.py.
+_STDEV_BOX_COST = _FilterCost(0, 0, 0, 0, 1.76, 0, 65.37, persist=0.35)
 
 
 def stdev(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,
@@ -112,6 +116,11 @@ def stdev_filter(image, footprint, *, mask=None, maskval=None, weights=None, nan
     """Filter this image such that each new pixel contains the standard deviation among
     the pixels within the specified footprint.
 
+    With a rectangular footprint (an integer, a tuple, or an array with no False values),
+    the filter is computed from sums over boxes, which needs memory proportional to the
+    size of `image` regardless of the size of the footprint. Other footprints need memory
+    proportional to the size of `image` times the number of pixels in the footprint.
+
     Parameters:
         image (array): Image array, in which the last two axes are the spatial
             dimensions. This can be a MaskedArray.
@@ -183,7 +192,7 @@ def stdev_filter(image, footprint, *, mask=None, maskval=None, weights=None, nan
     results = _variance_filter(image, footprint, mask=mask, maskval=maskval,
                                weights=weights, nans=nans, vartype=stdtype,
                                returns=returns, max_bytes=max_bytes,
-                               cost=_STDEV_FILTER_COST)
+                               cost=_STDEV_FILTER_COST, box_cost=_STDEV_BOX_COST)
 
     # Masked/under-populated pixels yield NaN variances; suppress sqrt warnings
     with np.errstate(invalid='ignore'):

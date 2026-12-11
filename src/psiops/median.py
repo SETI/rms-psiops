@@ -17,7 +17,7 @@ from psiops._validation import _check_image, _check_return
 
 # Memory cost model of median_filter(); see `_FilterCost`. The coefficients are fitted
 # to measured peak memory by scripts/calibrate_filter_costs.py.
-_MEDIAN_FILTER_COST = _FilterCost(2.34, 0, 31.21, 0, 4.67, 1.63, 53.47)
+_MEDIAN_FILTER_COST = _FilterCost(2.34, 0, 31.21, 0, 4.67, 1.63, 53.55)
 
 
 def median(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,
