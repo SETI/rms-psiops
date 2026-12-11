@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from psiops._filter import _use_shortcuts
-from psiops.stdev import stdev, stdev_filter, variance_filter
+from psiops.stdev import stdev, stdev_filter
+from psiops.variance import variance_filter
 
 ##########################################################################################
 # stdev

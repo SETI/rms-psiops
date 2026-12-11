@@ -4,7 +4,12 @@
 
 import numpy as np
 
-from psiops.variance import variance, variance_filter
+from psiops._filter import _FilterCost
+from psiops.variance import _variance_filter, variance
+
+# Memory cost model of stdev_filter(); see `_FilterCost`. The coefficients are fitted
+# to measured peak memory by scripts/calibrate_filter_costs.py.
+_STDEV_FILTER_COST = _FilterCost(2, 0.68, 10.5, 0, 2.77, 0, 41.23)
 
 
 def stdev(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,
@@ -59,6 +64,9 @@ def stdev(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and weight
             array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `stdev_image` or (`stdev_image`[, `new_mask`][, `new_weights`]):
@@ -82,6 +90,7 @@ def stdev(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None
         ValueError: If any inputs are invalid or incompatible.
         ValueError: If `image` is empty (has zero size).
         TypeError: If `image` dtype is not numeric.
+        MemoryError: If the filter cannot be performed within the memory limit.
     """
 
     if stdtype not in {'biased', 'unbiased', 'frequency', 'reliability'}:
@@ -99,7 +108,7 @@ def stdev(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None
 
 
 def stdev_filter(image, footprint, *, mask=None, maskval=None, weights=None, nans=False,
-                 stdtype='reliability', returns=None):
+                 stdtype='reliability', returns=None, max_bytes=None):
     """Filter this image such that each new pixel contains the standard deviation among
     the pixels within the specified footprint.
 
@@ -140,6 +149,9 @@ def stdev_filter(image, footprint, *, mask=None, maskval=None, weights=None, nan
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and weight
             array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `stdev_image` or (`stdev_image`[, `new_mask`][, `new_weights`]):
@@ -162,14 +174,16 @@ def stdev_filter(image, footprint, *, mask=None, maskval=None, weights=None, nan
             "reliability".
         ValueError: If any inputs are invalid or incompatible.
         TypeError: If `image` dtype is not numeric.
+        MemoryError: If the filter cannot be performed within the memory limit.
     """
 
     if stdtype not in {'biased', 'unbiased', 'frequency', 'reliability'}:
         raise ValueError(f'unrecognized value for stdtype: {stdtype!r}')
 
-    results = variance_filter(image, footprint, mask=mask, maskval=maskval,
-                              weights=weights, nans=nans, vartype=stdtype,
-                              returns=returns)
+    results = _variance_filter(image, footprint, mask=mask, maskval=maskval,
+                               weights=weights, nans=nans, vartype=stdtype,
+                               returns=returns, max_bytes=max_bytes,
+                               cost=_STDEV_FILTER_COST)
 
     # Masked/under-populated pixels yield NaN variances; suppress sqrt warnings
     with np.errstate(invalid='ignore'):

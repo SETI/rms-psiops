@@ -5,9 +5,13 @@
 import numpy as np
 import scipy.ndimage
 
-from psiops._filter import _apply_op_as_filter, _use_shortcuts
+from psiops._filter import _apply_op_as_filter, _FilterCost, _use_shortcuts
 from psiops._utils import _check_axis, _pixel_area
 from psiops._validation import _check_image, _check_return
+
+# Memory cost model of maximum_filter(); see `_FilterCost`. The coefficients are fitted
+# to measured peak memory by scripts/calibrate_filter_costs.py.
+_MAXIMUM_FILTER_COST = _FilterCost(2, 1, 2.01, 26.98, 1.01, 0, 16.6)
 
 
 def maximum(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,
@@ -161,7 +165,7 @@ def _maximum(image, mask, weights, info, axis):
 
 
 def maximum_filter(image, footprint, *, mask=None, maskval=None, weights=None,
-                   nans=False, returns=None):
+                   nans=False, returns=None, max_bytes=None):
     """Filter this image such that each new pixel is the maximum over the specified
     footprint.
 
@@ -184,6 +188,9 @@ def maximum_filter(image, footprint, *, mask=None, maskval=None, weights=None,
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and
             weight array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `max_image` or (`max_image`[, `new_mask`][, `new_weights`]):
@@ -206,6 +213,7 @@ def maximum_filter(image, footprint, *, mask=None, maskval=None, weights=None,
         ValueError: If `mask` or `weights` have shapes incompatible with `image`.
         ValueError: If `returns` is not a valid option.
         TypeError: If `image` dtype is not numeric.
+        MemoryError: If the filter cannot be performed within the memory limit.
     """
 
     # Interpret the image inputs
@@ -227,7 +235,9 @@ def maximum_filter(image, footprint, *, mask=None, maskval=None, weights=None,
     # Otherwise, perform the full evaluation
     max_image, new_mask, new_weights = _apply_op_as_filter(_maximum, image, footprint,
                                                            mask=mask, weights=weights,
-                                                           info=info)
+                                                           info=info,
+                                                           cost=_MAXIMUM_FILTER_COST,
+                                                           max_bytes=max_bytes)
     return _check_return(max_image, new_mask, new_weights, info)
 
 ##########################################################################################

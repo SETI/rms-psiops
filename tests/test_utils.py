@@ -2,15 +2,19 @@
 # tests/test_utils.py
 ##########################################################################################
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 import pytest
 import scipy.ndimage
 
 from psiops._filter import (
+    _apply_op_as_filter_estimate,
     _apply_op_as_filter_info,
     _image_to_4d,
-    _usable_bytes,
     _use_shortcuts,
+    set_memory_limit,
 )
 from psiops._utils import (
     _check_axis,
@@ -326,55 +330,63 @@ def test_image_to_4d_3d_image() -> None:
 
 ##########################################################################################
 
+UNLIMITED = 2**62
+
+
+def _full_estimate(func: Callable[..., Any], *args: Any, **kwargs: Any) -> int:
+    """The estimated peak bytes of an unrestricted call, which is done in one block."""
+
+    func(*args, max_bytes=UNLIMITED, **kwargs)
+    assert _apply_op_as_filter_info() == (1, 1)
+    return _apply_op_as_filter_estimate()
+
+
 def test_apply_op_as_filter_masked() -> None:
 
     rng = np.random.default_rng(4484)
     mask = rng.random((100,100)) < 0.6
 
-    # Shrink memory footprint to the minimum, forcing tiling
-    _usable_bytes(1)
-    try:
-        image = rng.random((100,100))
-        a, _ = maximum_filter(image, footprint=11, mask=mask)
-        assert a.shape == image.shape
+    # A single image with too little memory for all of it is tiled by rows
+    image = rng.random((100,100))
+    nbytes = _full_estimate(maximum_filter, image, 11, mask=mask) // 5
+    a, _ = maximum_filter(image, footprint=11, mask=mask, max_bytes=nbytes)
+    assert a.shape == image.shape
+    assert _apply_op_as_filter_estimate() <= nbytes
 
-        image[mask] = 0.
-        b = scipy.ndimage.maximum_filter(image, size=11, mode='constant', cval=0.)
-        assert np.all(a == b)
+    image[mask] = 0.
+    b = scipy.ndimage.maximum_filter(image, size=11, mode='constant', cval=0.)
+    assert np.all(a == b)
 
-        layers, tiles = _apply_op_as_filter_info()
-        assert layers == 1
-        assert tiles > 3
+    layers, tiles = _apply_op_as_filter_info()
+    assert layers == 1
+    assert tiles > 3
 
-        image = rng.random((5,100,100))
-        a, _ = maximum_filter(image, footprint=11, mask=mask)
-        assert a.shape == image.shape
+    # A stack of images with too little memory for one layer is tiled by layer and row
+    image = rng.random((5,100,100))
+    a, _ = maximum_filter(image, footprint=11, mask=mask, max_bytes=nbytes)
+    assert a.shape == image.shape
 
-        image[..., mask] = 0.
-        for k in range(5):
-            b = scipy.ndimage.maximum_filter(image[k], size=11, mode='constant', cval=0.)
-            assert np.all(a[k] == b)
+    image[..., mask] = 0.
+    for k in range(5):
+        b = scipy.ndimage.maximum_filter(image[k], size=11, mode='constant', cval=0.)
+        assert np.all(a[k] == b)
 
-        layers, tiles = _apply_op_as_filter_info()
-        assert layers == 5
-        assert tiles > 1
+    layers, tiles = _apply_op_as_filter_info()
+    assert layers == 5
+    assert tiles > 1
 
-        # Set available memory to just less than half what's needed
-        nbytes = image.size * 11**2 * image.dtype.itemsize // 2
-        _usable_bytes(nbytes)
+    # With memory for just over two layers, the stack is processed two layers at a time
+    image = rng.random((5,100,100))
+    nbytes = _full_estimate(maximum_filter, image, 11, mask=mask) * 9 // 20
+    a, _ = maximum_filter(image, footprint=11, mask=mask, max_bytes=nbytes)
+    image[..., mask] = 0.
+    for k in range(5):
+        b = scipy.ndimage.maximum_filter(image[k], size=11, mode='constant', cval=0.)
+        assert np.all(a[k] == b)
 
-        image = rng.random((5,100,100))
-        a, _ = maximum_filter(image, footprint=11, mask=mask)
-        image[..., mask] = 0.
-        for k in range(5):
-            b = scipy.ndimage.maximum_filter(image[k], size=11, mode='constant', cval=0.)
-            assert np.all(a[k] == b)
-
-        layers, tiles = _apply_op_as_filter_info()
-        assert layers == 3
-        assert tiles == 1
-    finally:
-        _usable_bytes(0)
+    layers, tiles = _apply_op_as_filter_info()
+    assert layers == 3
+    assert tiles == 1
 
 
 def test_apply_op_as_filter_unmasked(shortcuts: bool) -> None:
@@ -384,54 +396,53 @@ def test_apply_op_as_filter_unmasked(shortcuts: bool) -> None:
     # apply); we only check correctness there.
     rng = np.random.default_rng(4485)
 
-    _usable_bytes(1)
-    try:
-        image = rng.random((100,100))
-        a = maximum_filter(image, footprint=11)
-        assert a.shape == image.shape
-        b = scipy.ndimage.maximum_filter(image, size=11, mode='constant', cval=0.)
-        assert np.all(a == b)
+    image = rng.random((5,100,100))
+    _use_shortcuts(False)
+    full = _full_estimate(maximum_filter, image, 11)
+    _use_shortcuts(shortcuts)
 
-        if not shortcuts:
-            layers, tiles = _apply_op_as_filter_info()
-            assert layers == 1
-            assert tiles > 3
+    image = rng.random((100,100))
+    a = maximum_filter(image, footprint=11, max_bytes=full // 25)
+    assert a.shape == image.shape
+    b = scipy.ndimage.maximum_filter(image, size=11, mode='constant', cval=0.)
+    assert np.all(a == b)
 
-        image = rng.random((5,100,100))
-        a = maximum_filter(image, footprint=11)
-        assert a.shape == image.shape
-        for k in range(5):
-            b = scipy.ndimage.maximum_filter(image[k], size=11, mode='constant', cval=0.)
-            assert np.all(a[k] == b)
+    if not shortcuts:
+        layers, tiles = _apply_op_as_filter_info()
+        assert layers == 1
+        assert tiles > 3
 
-        if not shortcuts:
-            layers, tiles = _apply_op_as_filter_info()
-            assert layers == 5
-            assert tiles > 1
+    image = rng.random((5,100,100))
+    a = maximum_filter(image, footprint=11, max_bytes=full // 25)
+    assert a.shape == image.shape
+    for k in range(5):
+        b = scipy.ndimage.maximum_filter(image[k], size=11, mode='constant', cval=0.)
+        assert np.all(a[k] == b)
 
-        nbytes = image.size * 11**2 * image.dtype.itemsize // 2
-        _usable_bytes(nbytes)
-        image = rng.random((5,100,100))
-        a = maximum_filter(image, footprint=11)
-        for k in range(5):
-            b = scipy.ndimage.maximum_filter(image[k], size=11, mode='constant', cval=0.)
-            assert np.all(a[k] == b)
+    if not shortcuts:
+        layers, tiles = _apply_op_as_filter_info()
+        assert layers == 5
+        assert tiles > 1
 
-        if not shortcuts:
-            layers, tiles = _apply_op_as_filter_info()
-            assert layers == 3
-            assert tiles == 1
-    finally:
-        _usable_bytes(0)
+    image = rng.random((5,100,100))
+    a = maximum_filter(image, footprint=11, max_bytes=full * 9 // 20)
+    for k in range(5):
+        b = scipy.ndimage.maximum_filter(image[k], size=11, mode='constant', cval=0.)
+        assert np.all(a[k] == b)
+
+    if not shortcuts:
+        layers, tiles = _apply_op_as_filter_info()
+        assert layers == 3
+        assert tiles == 1
 
 
 def test_apply_op_as_filter_default_memory() -> None:
 
     rng = np.random.default_rng(4486)
 
-    # Force the full path, then restore default memory; everything fits in memory
+    # Force the full path with the default memory limit; everything fits in memory
     _use_shortcuts(False)
-    _usable_bytes(0)
+    set_memory_limit(None)
 
     image = rng.random((100,100))
     a = maximum_filter(image, footprint=11)
@@ -463,34 +474,28 @@ def test_apply_op_as_filter_weights_tiled() -> None:
     # A weighted filter forces the weights branches of the layered and tiled paths.
     rng = np.random.default_rng(4488)
     _use_shortcuts(False)
-    try:
-        # Reference against the full (in-memory) computation
-        _usable_bytes(0)
-        image = rng.random((3,40,40))
-        weights = rng.random((3,40,40)) + 0.1
-        ref_img, ref_w = maximum_filter(image, footprint=7, weights=weights)
 
-        # Layered path: enough memory per layer but not for the whole stack. The
-        # per-layer cost includes both the image and the weights array bytes.
-        itemsize = image.dtype.itemsize + weights.dtype.itemsize
-        layer_bytes = 40 * 40 * 7**2 * itemsize
-        _usable_bytes(layer_bytes)
-        a_img, a_w = maximum_filter(image, footprint=7, weights=weights)
-        layers, tiles = _apply_op_as_filter_info()
-        assert layers > 1
-        assert tiles == 1
-        assert np.allclose(a_img, ref_img)
-        assert np.allclose(a_w, ref_w)
+    # Reference against the full (in-memory) computation
+    image = rng.random((3,40,40))
+    weights = rng.random((3,40,40)) + 0.1
+    full = _full_estimate(maximum_filter, image, 7, weights=weights)
+    ref_img, ref_w = maximum_filter(image, footprint=7, weights=weights)
 
-        # Tiled path: not even one layer fits, forcing per-tile processing
-        _usable_bytes(1)
-        b_img, b_w = maximum_filter(image, footprint=7, weights=weights)
-        layers, tiles = _apply_op_as_filter_info()
-        assert tiles > 1
-        assert np.allclose(b_img, ref_img)
-        assert np.allclose(b_w, ref_w)
-    finally:
-        _usable_bytes(0)
+    # Layered path: enough memory per layer but not for the whole stack
+    a_img, a_w = maximum_filter(image, footprint=7, weights=weights,
+                                max_bytes=full * 2 // 3)
+    layers, tiles = _apply_op_as_filter_info()
+    assert layers > 1
+    assert tiles == 1
+    assert np.allclose(a_img, ref_img)
+    assert np.allclose(a_w, ref_w)
+
+    # Tiled path: not even one layer fits, forcing per-tile processing
+    b_img, b_w = maximum_filter(image, footprint=7, weights=weights, max_bytes=full // 20)
+    layers, tiles = _apply_op_as_filter_info()
+    assert tiles > 1
+    assert np.allclose(b_img, ref_img)
+    assert np.allclose(b_w, ref_w)
 
 
 def test_apply_op_as_filter_median_weights_tiled() -> None:
@@ -498,20 +503,17 @@ def test_apply_op_as_filter_median_weights_tiled() -> None:
     # Same idea for the weighted median filter, exercising the median op through tiling.
     rng = np.random.default_rng(4489)
     _use_shortcuts(False)
-    try:
-        _usable_bytes(0)
-        image = rng.random((2,30,30))
-        weights = rng.random((2,30,30)) + 0.1
-        ref_img, ref_w = median_filter(image, footprint=5, weights=weights)
 
-        _usable_bytes(1)
-        a_img, a_w = median_filter(image, footprint=5, weights=weights)
-        _, tiles = _apply_op_as_filter_info()
-        assert tiles > 1
-        assert np.allclose(a_img, ref_img)
-        assert np.allclose(a_w, ref_w)
-    finally:
-        _usable_bytes(0)
+    image = rng.random((2,30,30))
+    weights = rng.random((2,30,30)) + 0.1
+    full = _full_estimate(median_filter, image, 5, weights=weights)
+    ref_img, ref_w = median_filter(image, footprint=5, weights=weights)
+
+    a_img, a_w = median_filter(image, footprint=5, weights=weights, max_bytes=full // 10)
+    _, tiles = _apply_op_as_filter_info()
+    assert tiles > 1
+    assert np.allclose(a_img, ref_img)
+    assert np.allclose(a_w, ref_w)
 
 ##########################################################################################
 # _ImageInfo.__post_init__

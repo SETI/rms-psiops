@@ -178,12 +178,54 @@ works on its own arrays. Every function computes on the inputs you pass it and s
 mutable per-call state, and NumPy releases the GIL while it does the heavy array work, so
 threads run in parallel and the returned arrays are always correct.
 
-A few module-level settings — the shortcut optimizations, the working-memory limit used to
-tile large arrays, and some internal diagnostic counters — are **process-global**. They are
-read during normal operation but are not meant to be changed from several threads at once;
-doing so will not corrupt your results, but the diagnostic counters become unreliable. If you
-parallelize heavy workloads, prefer multiple processes (the usual approach for NumPy/SciPy
-code), which sidesteps all shared state.
+A few module-level settings — the shortcut optimizations, the memory limit set by
+:func:`~psiops.set_memory_limit`, and some internal diagnostic counters — are
+**process-global**. They are read during normal operation but are not meant to be changed
+from several threads at once; doing so will not corrupt your results, but the diagnostic
+counters become unreliable. To limit memory in a single thread, use the
+:func:`~psiops.memory_limit` context manager or the ``max_bytes`` argument, which affect
+only the current thread. If you parallelize heavy workloads, prefer multiple processes (the
+usual approach for NumPy/SciPy code), which sidesteps all shared state.
+
+
+Memory limits
+~~~~~~~~~~~~~
+
+The windowed filters — :func:`~psiops.maximum_filter`, :func:`~psiops.mean_filter`,
+:func:`~psiops.median_filter`, :func:`~psiops.minimum_filter`,
+:func:`~psiops.stdev_filter`, and :func:`~psiops.variance_filter` — gather every pixel
+within the footprint of every output pixel, so they can need memory proportional to the
+image size times the number of pixels in the footprint. To bound this, each call estimates
+its peak memory and, if that exceeds the memory limit, processes the image in groups of
+layers, bands of rows, or rectangular tiles small enough to fit. The result is the same
+either way.
+
+By default, the limit is half of the system memory available at the time of the call. You
+can change it in three ways, listed from narrowest to broadest:
+
+.. code-block:: python
+
+    import psiops
+
+    # For one call
+    result = psiops.median_filter(image, 15, mask=mask, max_bytes=2**30)
+
+    # For a block of code, in the current thread only
+    with psiops.memory_limit(512 * 2**20):
+        result = psiops.mean_filter(image, 9, mask=mask)
+
+    # For the whole process; None restores the default
+    psiops.set_memory_limit(4 * 2**30)
+    psiops.get_memory_limit()    # -> 4294967296
+
+The limit covers all memory allocated during the call, including the returned arrays. It
+is enforced through a model of each filter's memory use, calibrated against measurements,
+so the actual peak is normally well under the limit.
+
+If the filter cannot fit within the limit even when processed one output pixel at a time,
+it raises :class:`MemoryError`. Pass ``on_exceed='warn'`` to
+:func:`~psiops.set_memory_limit` or :func:`~psiops.memory_limit` to instead issue a
+:class:`RuntimeWarning` and proceed one row at a time, exceeding the limit.
 
 
 Spatial transforms

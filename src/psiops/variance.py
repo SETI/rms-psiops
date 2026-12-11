@@ -6,7 +6,7 @@ import warnings
 
 import numpy as np
 
-from psiops._filter import _apply_op_as_filter, _use_shortcuts
+from psiops._filter import _apply_op_as_filter, _FilterCost, _use_shortcuts
 from psiops._utils import (
     _check_axis,
     _flatten_axes,
@@ -14,6 +14,10 @@ from psiops._utils import (
     _pixel_area,
 )
 from psiops._validation import _check_image, _check_return
+
+# Memory cost model of variance_filter(); see `_FilterCost`. The coefficients are fitted
+# to measured peak memory by scripts/calibrate_filter_costs.py.
+_VARIANCE_FILTER_COST = _FilterCost(2, 0.68, 10.5, 0, 2.77, 0, 41.23)
 
 
 def variance(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,
@@ -68,6 +72,9 @@ def variance(image, mask=None, *, maskval=None, weights=None, nans=False, axis=N
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and weight
             array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `var_image` or (`var_image`[, `new_mask`][, `new_weights`]):
@@ -211,7 +218,7 @@ def _variance(image, mask, weights, info, axis, *, factors=None, vartype='reliab
 
 
 def variance_filter(image, footprint, *, mask=None, maskval=None, weights=None,
-                    nans=False, vartype='reliability', returns=None):
+                    nans=False, vartype='reliability', returns=None, max_bytes=None):
     """Filter this image such that each new pixel contains the variance among the pixels
     within the specified footprint.
 
@@ -252,6 +259,9 @@ def variance_filter(image, footprint, *, mask=None, maskval=None, weights=None,
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and weight
             array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `var_image` or (`var_image`[, `new_mask`][, `new_weights`]):
@@ -274,6 +284,18 @@ def variance_filter(image, footprint, *, mask=None, maskval=None, weights=None,
             "reliability".
         ValueError: If any inputs are invalid or incompatible.
         TypeError: If `image` dtype is not numeric.
+        MemoryError: If the filter cannot be performed within the memory limit.
+    """
+
+    return _variance_filter(image, footprint, mask=mask, maskval=maskval,
+                            weights=weights, nans=nans, vartype=vartype, returns=returns,
+                            max_bytes=max_bytes, cost=_VARIANCE_FILTER_COST)
+
+
+def _variance_filter(image, footprint, *, mask, maskval, weights, nans, vartype, returns,
+                     max_bytes, cost):
+    """Internal implementation of variance_filter(), with a specified memory cost model
+    so that callers doing extra work, such as stdev_filter(), can account for it.
     """
 
     image, mask, weights, info = _check_image(image, mask, maskval, weights, nans=nans,
@@ -282,7 +304,9 @@ def variance_filter(image, footprint, *, mask=None, maskval=None, weights=None,
 
     var_image, new_mask, new_weights = _apply_op_as_filter(_variance, image, footprint,
                                                            mask=mask, weights=weights,
-                                                           info=info, vartype=vartype)
+                                                           info=info, cost=cost,
+                                                           max_bytes=max_bytes,
+                                                           vartype=vartype)
     return _check_return(var_image, new_mask, new_weights, info)
 
 ##########################################################################################

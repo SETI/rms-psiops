@@ -41,10 +41,19 @@ General properties:
 - The operations are safe to call concurrently from multiple threads as long as each call
   works on its own arrays: every function computes on the inputs it is given, shares no
   mutable per-call state, and NumPy releases the GIL for the heavy array work. A few
-  module-level settings (the shortcut optimizations, the working-memory limit used to tile
-  large arrays, and some internal diagnostic counters) are process-global; they are not
-  meant to be changed from several threads at once. For heavy parallel workloads, prefer
-  multiple processes, the usual approach for NumPy/SciPy code.
+  module-level settings (the shortcut optimizations, the memory limit set by
+  `set_memory_limit()`, and some internal diagnostic counters) are process-global; they
+  are not meant to be changed from several threads at once. To limit memory in one
+  thread only, use the `memory_limit()` context manager or the `max_bytes` argument.
+  For heavy parallel workloads, prefer multiple processes, the usual approach for
+  NumPy/SciPy code.
+
+- Windowed filters (`maximum_filter`, `mean_filter`, `median_filter`, `minimum_filter`,
+  `stdev_filter`, and `variance_filter`) can need memory proportional to the image size
+  times the footprint size. They process large inputs in blocks to keep their peak memory
+  within a limit, by default half of the available system memory. Use
+  `set_memory_limit()`, the `memory_limit()` context manager, or the `max_bytes`
+  argument to control it; a MemoryError is raised if the limit cannot be met.
 
 Important note: There are many places in this library where one can specify a fractional
 location within the pixel grid of an image. Throughout, we follow the convention that
@@ -98,6 +107,10 @@ __all__ = [
     'ifft',
     'outliers',
     'patch',
+    # Memory control
+    'get_memory_limit',
+    'memory_limit',
+    'set_memory_limit',
 ]
 
 # Spatial transforms
@@ -131,6 +144,9 @@ from psiops.stretch                 import Stretch
 from psiops.fft import fft, ifft, fft_power, correlate, autocorrelate, ialign
 from psiops.outliers import outliers
 from psiops.patch import patch
+
+# Memory control
+from psiops._filter import get_memory_limit, memory_limit, set_memory_limit
 
 ##########################################################################################
 # Divide-by-zero warning suppression
