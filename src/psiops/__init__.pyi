@@ -5,6 +5,7 @@
 # psiops/__init__.py. Signatures mirror the implementation modules.
 ##########################################################################################
 
+import contextlib
 from collections.abc import Sequence
 
 import numpy as np
@@ -137,6 +138,7 @@ def maximum_filter(
     weights: np.ndarray | None = ...,
     nans: bool = ...,
     returns: str | None = ...,
+    max_bytes: int | None = ...,
 ) -> np.ndarray | list[np.ndarray]: ...
 def mean(
     image: np.ndarray,
@@ -159,6 +161,7 @@ def mean_filter(
     weights: np.ndarray | None = ...,
     nans: bool = ...,
     returns: str | None = ...,
+    max_bytes: int | None = ...,
 ) -> np.ndarray | list[np.ndarray]: ...
 def median(
     image: np.ndarray,
@@ -183,6 +186,7 @@ def median_filter(
     nans: bool = ...,
     omit: int = ...,
     returns: str | None = ...,
+    max_bytes: int | None = ...,
 ) -> np.ndarray | list[np.ndarray]: ...
 def minimum(
     image: np.ndarray,
@@ -204,6 +208,7 @@ def minimum_filter(
     weights: np.ndarray | None = ...,
     nans: bool = ...,
     returns: str | None = ...,
+    max_bytes: int | None = ...,
 ) -> np.ndarray | list[np.ndarray]: ...
 def stdev(
     image: np.ndarray,
@@ -228,6 +233,7 @@ def stdev_filter(
     nans: bool = ...,
     stdtype: str = ...,
     returns: str | None = ...,
+    max_bytes: int | None = ...,
 ) -> np.ndarray | list[np.ndarray]: ...
 def variance(
     image: np.ndarray,
@@ -252,6 +258,7 @@ def variance_filter(
     nans: bool = ...,
     vartype: str = ...,
     returns: str | None = ...,
+    max_bytes: int | None = ...,
 ) -> np.ndarray | list[np.ndarray]: ...
 
 ##########################################################################################
@@ -490,5 +497,15 @@ def patch(
     size: float = ...,
     returns: str = ...,
 ) -> np.ndarray | list[np.ndarray]: ...
+
+##########################################################################################
+# Memory control
+##########################################################################################
+
+def get_memory_limit() -> int: ...
+def memory_limit(
+    nbytes: int | None, *, on_exceed: str = ...
+) -> contextlib.AbstractContextManager[None]: ...
+def set_memory_limit(nbytes: int | None, *, on_exceed: str = ...) -> None: ...
 
 ##########################################################################################

@@ -26,20 +26,18 @@ def _restore_shortcuts() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _restore_usable_bytes() -> Iterator[None]:
-    """Restore the global memory-limit setting after every test.
+def _restore_memory_limit() -> Iterator[None]:
+    """Restore the process-wide memory-limit setting after every test.
 
-    Several tests in test_utils.py set the module-level `_USABLE_BYTES` flag (via
-    `_usable_bytes()`) to force the multi-layer / tiled filter code paths. Restoring the
-    raw module attribute here keeps individual tests independent so they can be run in any
-    order or in parallel, mirroring `_restore_shortcuts`. The raw attribute (not the
-    resolved return value of `_usable_bytes()`) is saved so the `None` "re-query system
-    memory" default is preserved.
+    Several tests call `set_memory_limit()` to force the layered and tiled filter code
+    paths. Restoring the raw module attribute here keeps individual tests independent so
+    they can be run in any order or in parallel, mirroring `_restore_shortcuts`. (The
+    `memory_limit()` context manager restores itself.)
     """
 
-    saved = _filter._USABLE_BYTES
+    saved = _filter._GLOBAL_SETTINGS
     yield
-    _filter._USABLE_BYTES = saved
+    _filter._GLOBAL_SETTINGS = saved
 
 
 @pytest.fixture(params=[False, True], ids=['no_shortcuts', 'shortcuts'])

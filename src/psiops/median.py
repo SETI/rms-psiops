@@ -6,7 +6,7 @@ import warnings
 
 import numpy as np
 
-from psiops._filter import _apply_op_as_filter, _use_shortcuts
+from psiops._filter import _apply_op_as_filter, _FilterCost, _use_shortcuts
 from psiops._utils import (
     _check_axis,
     _flatten_axes,
@@ -14,6 +14,10 @@ from psiops._utils import (
     _pixel_area,
 )
 from psiops._validation import _check_image, _check_return
+
+# Memory cost model of median_filter(); see `_FilterCost`. The coefficients are fitted
+# to measured peak memory by scripts/calibrate_filter_costs.py.
+_MEDIAN_FILTER_COST = _FilterCost(2.34, 0, 31.21, 0, 4.67, 1.63, 53.55)
 
 
 def median(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,
@@ -204,7 +208,7 @@ def _median(image, mask, weights, info, axis, factors=None, omit=0):
 
 
 def median_filter(image, footprint, *, mask=None, maskval=None, weights=None,
-                  nans=False, omit=0, returns=None):
+                  nans=False, omit=0, returns=None, max_bytes=None):
     """Filter this image such that each new pixel equals the median over the specified
     footprint.
 
@@ -232,6 +236,9 @@ def median_filter(image, footprint, *, mask=None, maskval=None, weights=None,
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and weight
             array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `median_image` or (`median_image`[, `new_mask`][, `new_weights`]):
@@ -254,6 +261,7 @@ def median_filter(image, footprint, *, mask=None, maskval=None, weights=None,
         ValueError: If `mask` or `weights` have shapes incompatible with `image`.
         ValueError: If `returns` is not a valid option.
         TypeError: If `image` dtype is not numeric.
+        MemoryError: If the filter cannot be performed within the memory limit.
     """
 
     # Interpret the image inputs
@@ -263,7 +271,9 @@ def median_filter(image, footprint, *, mask=None, maskval=None, weights=None,
     # Filter
     median_image, new_mask, new_weights = _apply_op_as_filter(_median, image, footprint,
                                                               mask=mask, weights=weights,
-                                                              info=info)
+                                                              info=info,
+                                                              cost=_MEDIAN_FILTER_COST,
+                                                              max_bytes=max_bytes)
 
     return _check_return(median_image, new_mask, new_weights, info)
 

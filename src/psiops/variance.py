@@ -6,7 +6,13 @@ import warnings
 
 import numpy as np
 
-from psiops._filter import _apply_op_as_filter, _use_shortcuts
+from psiops._filter import (
+    _apply_op_as_filter,
+    _box_sum,
+    _box_weights,
+    _FilterCost,
+    _use_shortcuts,
+)
 from psiops._utils import (
     _check_axis,
     _flatten_axes,
@@ -14,6 +20,16 @@ from psiops._utils import (
     _pixel_area,
 )
 from psiops._validation import _check_image, _check_return
+
+# Memory cost model of variance_filter(); see `_FilterCost`. The coefficients are fitted
+# to measured peak memory by scripts/calibrate_filter_costs.py.
+_VARIANCE_FILTER_COST = _FilterCost(2, 0.69, 10.4, 0, 2.77, 0, 41.4)
+
+# Memory cost model of variance_filter() with a rectangular footprint, which uses box
+# sums; also fitted by scripts/calibrate_filter_costs.py.
+_VARIANCE_BOX_COST = _FilterCost(0, 0, 0, 0, 1.76, 0, 65.36, persist=0.35)
+
+_VARTYPES = {'biased', 'unbiased', 'frequency', 'reliability'}
 
 
 def variance(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,
@@ -68,6 +84,9 @@ def variance(image, mask=None, *, maskval=None, weights=None, nans=False, axis=N
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and weight
             array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `var_image` or (`var_image`[, `new_mask`][, `new_weights`]):
@@ -131,7 +150,7 @@ def _variance(image, mask, weights, info, axis, *, factors=None, vartype='reliab
         ValueError: If `vartype` is not a recognized value.
     """
 
-    if vartype not in {'biased', 'unbiased', 'frequency', 'reliability'}:
+    if vartype not in _VARTYPES:
         raise ValueError(f'unrecognized value for vartype: {vartype!r}')
 
     if info.fill_value is None:  # don't leave NaNs in the array unless that's intended
@@ -210,10 +229,96 @@ def _variance(image, mask, weights, info, axis, *, factors=None, vartype='reliab
     return (var_image, None, new_weights)
 
 
+def _box_variance(image, fshape, mask, weights, info, *, vartype='reliability'):
+    """Implementation of variance_filter() for a rectangular footprint, using box sums.
+
+    The memory required is proportional to the size of `image`, independent of the size
+    of the footprint. The results match those of `_variance` applied to the windowed
+    image, to within rounding error.
+
+    The variance is computed from box sums of the weights `w`, of `w*d`, and of `w*d**2`,
+    where `d` is the image minus the weighted mean of its layer. Subtracting this constant
+    leaves the variance unchanged but limits the loss of precision in the difference
+    `sum(w*d**2) - sum(w*d)**2 / sum(w)`. This difference, and the denominator of the
+    "reliability" estimate, are set to zero where they are within rounding error of zero;
+    for example, a window containing a single unmasked pixel always has zero variance, or
+    is masked if the estimate is undefined.
+
+    Parameters:
+        image (array): Image array.
+        fshape (tuple of two ints): Shape of the rectangular footprint.
+        mask (array, optional): Boolean mask array, or None if unmasked.
+        weights (array, optional): Weight array, or None.
+        info (_ImageInfo): The `_ImageInfo` object returned by `_check_image`.
+        vartype (str, optional): The type of variance estimate; one of "biased",
+            "unbiased", "frequency", or "reliability".
+
+    Returns:
+        A tuple (`var_image`, None, `new_weights`).
+
+    Raises:
+        ValueError: If `vartype` is not a recognized value.
+    """
+
+    if vartype not in _VARTYPES:
+        raise ValueError(f'unrecognized value for vartype: {vartype!r}')
+
+    if info.fill_value is None:
+        info.fill_value = 0
+
+    dtype = image.dtype if weights is None else np.result_type(image.dtype, weights.dtype)
+
+    # Zero the masked pixels, so NaNs and infinities among them cannot propagate, and
+    # subtract the weighted mean of each layer, ignoring any unmasked non-finite values
+    pixel_weights = _box_weights(image, mask, weights)
+    image = np.where(pixel_weights == 0, np.float64(0.), image)    # always float64
+    finite_weights = np.where(np.isfinite(image), pixel_weights, 0.)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        offset = (np.sum(finite_weights * np.where(finite_weights == 0, 0., image),
+                         axis=(-2, -1), keepdims=True)
+                  / np.sum(finite_weights, axis=(-2, -1), keepdims=True))
+    del finite_weights
+    offset[~np.isfinite(offset)] = 0.
+    image -= offset
+    image[pixel_weights == 0] = 0.
+
+    weighted = pixel_weights * image
+    sum_w = _box_sum(pixel_weights, fshape)
+    sum_wd = _box_sum(weighted, fshape)
+    weighted *= image
+    sum_wdd = _box_sum(weighted, fshape)
+    del weighted
+
+    # Each difference below is accurate to within a few rounding errors per summed pixel,
+    # relative to its leading term; anything smaller is indistinguishable from zero.
+    rtol = 4 * fshape[0] * fshape[1] * np.finfo(np.float64).eps
+    with np.errstate(invalid='ignore', divide='ignore'):
+        sumsq = sum_wdd - sum_wd * (sum_wd / sum_w)
+        sumsq[sumsq <= rtol * sum_wdd] = 0.
+        if vartype == 'reliability':
+            denom = sum_w - _box_sum(pixel_weights**2, fshape) / sum_w
+            denom[denom <= rtol * sum_w] = 0.
+        elif vartype != 'biased':
+            denom = sum_w - 1
+        else:
+            denom = sum_w
+        var_image = (sumsq / denom).astype(dtype, copy=False)
+
+    sum_w[denom <= 0] = 0
+    if weights is None:
+        return (var_image, None, np.rint(sum_w).astype(np.int64))
+    return (var_image, None, sum_w.astype(weights.dtype, copy=False))
+
+
 def variance_filter(image, footprint, *, mask=None, maskval=None, weights=None,
-                    nans=False, vartype='reliability', returns=None):
+                    nans=False, vartype='reliability', returns=None, max_bytes=None):
     """Filter this image such that each new pixel contains the variance among the pixels
     within the specified footprint.
+
+    With a rectangular footprint (an integer, a tuple, or an array with no False values),
+    the filter is computed from sums over boxes, which needs memory proportional to the
+    size of `image` regardless of the size of the footprint. Other footprints need memory
+    proportional to the size of `image` times the number of pixels in the footprint.
 
     Parameters:
         image (array): Image array, in which the last two axes are the spatial
@@ -252,6 +357,9 @@ def variance_filter(image, footprint, *, mask=None, maskval=None, weights=None,
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and weight
             array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `var_image` or (`var_image`[, `new_mask`][, `new_weights`]):
@@ -274,6 +382,19 @@ def variance_filter(image, footprint, *, mask=None, maskval=None, weights=None,
             "reliability".
         ValueError: If any inputs are invalid or incompatible.
         TypeError: If `image` dtype is not numeric.
+        MemoryError: If the filter cannot be performed within the memory limit.
+    """
+
+    return _variance_filter(image, footprint, mask=mask, maskval=maskval,
+                            weights=weights, nans=nans, vartype=vartype, returns=returns,
+                            max_bytes=max_bytes, cost=_VARIANCE_FILTER_COST,
+                            box_cost=_VARIANCE_BOX_COST)
+
+
+def _variance_filter(image, footprint, *, mask, maskval, weights, nans, vartype, returns,
+                     max_bytes, cost, box_cost):
+    """Internal implementation of variance_filter(), with specified memory cost models
+    so that callers doing extra work, such as stdev_filter(), can account for it.
     """
 
     image, mask, weights, info = _check_image(image, mask, maskval, weights, nans=nans,
@@ -282,7 +403,11 @@ def variance_filter(image, footprint, *, mask=None, maskval=None, weights=None,
 
     var_image, new_mask, new_weights = _apply_op_as_filter(_variance, image, footprint,
                                                            mask=mask, weights=weights,
-                                                           info=info, vartype=vartype)
+                                                           info=info, cost=cost,
+                                                           max_bytes=max_bytes,
+                                                           box_op=_box_variance,
+                                                           box_cost=box_cost,
+                                                           vartype=vartype)
     return _check_return(var_image, new_mask, new_weights, info)
 
 ##########################################################################################

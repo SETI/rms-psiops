@@ -4,9 +4,23 @@
 
 import numpy as np
 
-from psiops._filter import _apply_op_as_filter, _use_shortcuts
+from psiops._filter import (
+    _apply_op_as_filter,
+    _box_sum,
+    _box_weights,
+    _FilterCost,
+    _use_shortcuts,
+)
 from psiops._utils import _check_axis, _merge_weights, _pixel_area
 from psiops._validation import _check_image, _check_return
+
+# Memory cost model of mean_filter(); see `_FilterCost`. The coefficients are fitted
+# to measured peak memory by scripts/calibrate_filter_costs.py.
+_MEAN_FILTER_COST = _FilterCost(2.02, 0.76, 9.81, 0, 0.97, 0, 24.15)
+
+# Memory cost model of mean_filter() with a rectangular footprint, which uses box
+# sums; also fitted by scripts/calibrate_filter_costs.py.
+_MEAN_BOX_COST = _FilterCost(0, 0, 0, 0, 0.76, 0, 41.26, persist=0.59)
 
 
 def mean(image, mask=None, *, maskval=None, weights=None, nans=False, axis=None,
@@ -146,10 +160,53 @@ def _mean(image, mask, weights, info, axis, factors=None):
     return (mean_image, None, new_weights)
 
 
+def _box_mean(image, fshape, mask, weights, info):
+    """Implementation of mean_filter() for a rectangular footprint, using box sums.
+
+    The memory required is proportional to the size of `image`, independent of the size
+    of the footprint. The results match those of `_mean` applied to the windowed image.
+
+    Parameters:
+        image (array): Image array.
+        fshape (tuple of two ints): Shape of the rectangular footprint.
+        mask (array, optional): Boolean mask array, or None if unmasked.
+        weights (array, optional): Weight array, or None.
+        info (_ImageInfo): The _ImageInfo object returned by _check_image.
+
+    Returns:
+        Tuple of (`mean_image`, None, `new_weights`).
+    """
+
+    if info.fill_value is None:
+        info.fill_value = 0
+
+    dtype = np.result_type(image.dtype, np.float64 if weights is None else weights.dtype)
+
+    # Masked pixels are zeroed so that NaNs and infinities among them cannot propagate
+    pixel_weights = _box_weights(image, mask, weights)
+    image = np.where(pixel_weights == 0, np.float64(0.), image)    # always float64
+
+    new_weights = _box_sum(pixel_weights, fshape)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        mean_image = _box_sum(pixel_weights * image, fshape) / new_weights
+
+    # Match the dtypes of the windowed implementation
+    if weights is None:
+        return (mean_image, None, np.rint(new_weights).astype(np.int64))
+
+    return (mean_image.astype(dtype, copy=False), None,
+            new_weights.astype(weights.dtype, copy=False))
+
+
 def mean_filter(image, footprint, *, mask=None, maskval=None, weights=None, nans=False,
-                returns=None):
+                returns=None, max_bytes=None):
     """Filter this image such that each new pixel is the mean over the specified
     footprint.
+
+    With a rectangular footprint (an integer, a tuple, or an array with no False values),
+    the filter is computed from sums over boxes, which needs memory proportional to the
+    size of `image` regardless of the size of the footprint. Other footprints need memory
+    proportional to the size of `image` times the number of pixels in the footprint.
 
     Parameters:
         image (array): Image array, in which the last two axes are the spatial
@@ -170,6 +227,9 @@ def mean_filter(image, footprint, *, mask=None, maskval=None, weights=None, nans
         returns (str, optional): Used to override the default quantity or quantities to
             return, one of "i" (image only), "im" (image and mask), "iw" (image and
             weight array), or "imw" (image, mask, and weight array).
+        max_bytes (int, optional): Limit on the peak memory in bytes used by this call,
+            overriding the limit set by `memory_limit` or `set_memory_limit`. If needed,
+            the image is processed in smaller blocks to stay within the limit.
 
     Returns:
         `mean_image` or (`mean_image`[, `new_mask`][, `new_weights`]):
@@ -194,6 +254,7 @@ def mean_filter(image, footprint, *, mask=None, maskval=None, weights=None, nans
         ValueError: If `mask` or `weights` have shapes incompatible with `image`.
         ValueError: If `returns` is not a valid option.
         TypeError: If `image` dtype is not numeric.
+        MemoryError: If the filter cannot be performed within the memory limit.
     """
 
     # Interpret the image inputs
@@ -203,7 +264,11 @@ def mean_filter(image, footprint, *, mask=None, maskval=None, weights=None, nans
     # Filter
     mean_image, new_mask, new_weights = _apply_op_as_filter(_mean, image, footprint,
                                                             mask=mask, weights=weights,
-                                                            info=info)
+                                                            info=info,
+                                                            cost=_MEAN_FILTER_COST,
+                                                            max_bytes=max_bytes,
+                                                            box_op=_box_mean,
+                                                            box_cost=_MEAN_BOX_COST)
     return _check_return(mean_image, new_mask, new_weights, info)
 
 ##########################################################################################
