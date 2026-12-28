@@ -173,7 +173,7 @@ def test_rotate_90_three_layers_random_mask(shortcuts: bool) -> None:
     rng = np.random.default_rng(9676)
     image = (np.arange(10) + 3 * np.arange(20)[:, np.newaxis]
              + np.arange(3)[:, np.newaxis, np.newaxis])
-    mask = rng.random(image.shape) < 0.3
+    mask = np.asarray(rng.random(image.shape) < 0.3)
     result = rotate(image, np.pi/2, mask)
     rotated, rmask = result[0], result[1]
 
@@ -187,7 +187,7 @@ def test_rotate_near_90_three_layers_random_mask(shortcuts: bool) -> None:
     rng = np.random.default_rng(9676)
     image = (np.arange(10) + 3 * np.arange(20)[:, np.newaxis]
              + np.arange(3)[:, np.newaxis, np.newaxis])
-    mask = rng.random(image.shape) < 0.3
+    mask = np.asarray(rng.random(image.shape) < 0.3)
     test = image.swapaxes(-2, -1)[:, ::-1]
     mtest = mask.swapaxes(-2, -1)[:, ::-1]
 
